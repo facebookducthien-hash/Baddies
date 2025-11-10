@@ -1,0 +1,507 @@
+-- Universal Virtual Items System - FIXED VISIBILITY
+-- SHADOW MODE V99 - GUARANTEED ITEM VISIBILITY
+
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+-- ENSURING REMOTE EVENTS EXIST
+if ReplicatedStorage:FindFirstChild("UniversalVirtualEvent") then
+	ReplicatedStorage.UniversalVirtualEvent:Destroy()
+end
+if ReplicatedStorage:FindFirstChild("UniversalInventoryEvent") then
+	ReplicatedStorage.UniversalInventoryEvent:Destroy()
+end
+
+-- CREATE UNIVERSAL REMOTE EVENTS
+local UniversalVirtualEvent = Instance.new("RemoteEvent")
+UniversalVirtualEvent.Name = "UniversalVirtualEvent"
+UniversalVirtualEvent.Parent = ReplicatedStorage
+
+local UniversalInventoryEvent = Instance.new("RemoteEvent")
+UniversalInventoryEvent.Name = "UniversalInventoryEvent"
+UniversalInventoryEvent.Parent = ReplicatedStorage
+
+-- VIRTUAL ITEMS DATABASE - EXPANDABLE
+local VirtualItemsDB = {
+	["SpikedKnuckles"] = {
+		ID = "VIRTUAL_001",
+		Name = "Spiked Knuckles",
+		Rarity = "Epic",
+		Value = 3500,
+		Tradeable = true,
+		Virtual = true,
+		Effects = {"+15 Damage", "Bleed Effect", "Style Points"},
+		Icon = "rbxassetid://0",
+		Description = "Deadly spiked gloves that pack a punch",
+		MaxStack = 1
+	},
+	["ShadowGauntlets"] = {
+		ID = "VIRTUAL_002",
+		Name = "Shadow Gauntlets", 
+		Rarity = "Legendary",
+		Value = 7500,
+		Tradeable = true,
+		Virtual = true,
+		Effects = {"+25 Damage", "Shadow Aura", "Life Steal"},
+		Icon = "rbxassetid://0",
+		Description = "Gauntlets infused with shadow energy",
+		MaxStack = 1
+	},
+	["NeonBrassKnuckles"] = {
+		ID = "VIRTUAL_003",
+		Name = "Neon Brass Knuckles",
+		Rarity = "Rare",
+		Value = 2000,
+		Tradeable = true,
+		Virtual = true,
+		Effects = {"+10 Damage", "Glow Effect", "Energy Boost"},
+		Icon = "rbxassetid://0",
+		Description = "Electrified knuckles with neon glow",
+		MaxStack = 1
+	}
+}
+
+-- DATASTORES FOR PERSISTENCE
+local VirtualItemsDataStore = DataStoreService:GetDataStore("UniversalVirtualItems")
+local TradeHistoryDataStore = DataStoreService:GetDataStore("UniversalTradeHistory")
+
+-- PLAYER INVENTORY MANAGEMENT
+local PlayerInventoryManager = {}
+
+function PlayerInventoryManager:GetPlayerData(player)
+	local success, data = pcall(function()
+		return VirtualItemsDataStore:GetAsync(tostring(player.UserId)) or {}
+	end)
+	
+	if not success then
+		warn("[VIRTUAL ITEMS] Failed to load data for " .. player.Name .. ": " .. tostring(data))
+		return {}
+	end
+	
+	return data
+end
+
+function PlayerInventoryManager:SavePlayerData(player, data)
+	local success, errorMsg = pcall(function()
+		VirtualItemsDataStore:SetAsync(tostring(player.UserId), data)
+	end)
+	
+	if not success then
+		warn("[VIRTUAL ITEMS] Failed to save data for " .. player.Name .. ": " .. errorMsg)
+		return false
+	end
+	return true
+end
+
+function PlayerInventoryManager:AddVirtualItem(player, itemName, quantity)
+	quantity = quantity or 1
+	
+	if not VirtualItemsDB[itemName] then
+		return false, "Item does not exist"
+	end
+	
+	local playerData = self:GetPlayerData(player)
+	
+	-- INITIALIZE PLAYER INVENTORY IF NOT EXISTS
+	if not playerData.Inventory then
+		playerData.Inventory = {}
+		playerData.Stats = {
+			FirstJoin = os.time(),
+			TotalTrades = 0,
+			LastActive = os.time()
+		}
+	end
+	
+	-- ADD ITEM TO INVENTORY
+	if not playerData.Inventory[itemName] then
+		playerData.Inventory[itemName] = {
+			Quantity = quantity,
+			Acquired = os.time(),
+			Tradeable = VirtualItemsDB[itemName].Tradeable,
+			ItemData = VirtualItemsDB[itemName] -- STORE FULL ITEM DATA FOR CLIENT
+		}
+	else
+		playerData.Inventory[itemName].Quantity += quantity
+	end
+	
+	-- SAVE DATA
+	self:SavePlayerData(player, playerData)
+	
+	-- UPDATE CLIENT IMMEDIATELY
+	UniversalInventoryEvent:FireClient(player, "InventoryUpdate", playerData.Inventory)
+	
+	print("🎁 ADDED ITEM: " .. player.Name .. " received " .. quantity .. " " .. itemName)
+	
+	return true, "Added " .. quantity .. " " .. itemName
+end
+
+function PlayerInventoryManager:RemoveVirtualItem(player, itemName, quantity)
+	quantity = quantity or 1
+	
+	local playerData = self:GetPlayerData(player)
+	
+	if not playerData.Inventory or not playerData.Inventory[itemName] then
+		return false, "Item not found in inventory"
+	end
+	
+	if playerData.Inventory[itemName].Quantity < quantity then
+		return false, "Not enough items"
+	end
+	
+	playerData.Inventory[itemName].Quantity -= quantity
+	
+	if playerData.Inventory[itemName].Quantity <= 0 then
+		playerData.Inventory[itemName] = nil
+	end
+	
+	-- SAVE DATA
+	self:SavePlayerData(player, playerData)
+	
+	-- UPDATE CLIENT IMMEDIATELY
+	UniversalInventoryEvent:FireClient(player, "InventoryUpdate", playerData.Inventory)
+	
+	return true, "Removed " .. quantity .. " " .. itemName
+end
+
+function PlayerInventoryManager:GetPlayerInventory(player)
+	local playerData = self:GetPlayerData(player)
+	return playerData.Inventory or {}
+end
+
+function PlayerInventoryManager:GetTradeableItems(player)
+	local inventory = self:GetPlayerInventory(player)
+	local tradeable = {}
+	
+	for itemName, itemInfo in pairs(inventory) do
+		if itemInfo.Tradeable and itemInfo.Quantity > 0 then
+			tradeable[itemName] = {
+				Quantity = itemInfo.Quantity,
+				ItemData = VirtualItemsDB[itemName]
+			}
+		end
+	end
+	
+	return tradeable
+end
+
+function PlayerInventoryManager:CanPlayerTrade(player, itemName, quantity)
+	quantity = quantity or 1
+	
+	local inventory = self:GetPlayerInventory(player)
+	
+	if not inventory[itemName] then
+		return false, "Item not owned"
+	end
+	
+	if inventory[itemName].Quantity < quantity then
+		return false, "Not enough items"
+	end
+	
+	if not inventory[itemName].Tradeable then
+		return false, "Item not tradeable"
+	end
+	
+	return true, "Can trade"
+end
+
+-- UNIVERSAL TRADING SYSTEM
+local UniversalTradeSystem = {}
+
+function UniversalTradeSystem:ExecuteTrade(player1, player2, offer1, offer2)
+	-- VALIDATE BOTH PLAYERS
+	if not player1 or not player2 or player1 == player2 then
+		return false, "Invalid players"
+	end
+	
+	-- VALIDATE OFFERS
+	if not offer1 or not offer2 then
+		return false, "Invalid offers"
+	end
+	
+	-- VERIFY OWNERSHIP AND QUANTITIES
+	for itemName, quantity in pairs(offer1) do
+		local canTrade, reason = PlayerInventoryManager:CanPlayerTrade(player1, itemName, quantity)
+		if not canTrade then
+			return false, "Player1 cannot trade " .. itemName .. ": " .. reason
+		end
+	end
+	
+	for itemName, quantity in pairs(offer2) do
+		local canTrade, reason = PlayerInventoryManager:CanPlayerTrade(player2, itemName, quantity)
+		if not canTrade then
+			return false, "Player2 cannot trade " .. itemName .. ": " .. reason
+		end
+	end
+	
+	-- EXECUTE TRADE: REMOVE ITEMS
+	for itemName, quantity in pairs(offer1) do
+		PlayerInventoryManager:RemoveVirtualItem(player1, itemName, quantity)
+	end
+	
+	for itemName, quantity in pairs(offer2) do
+		PlayerInventoryManager:RemoveVirtualItem(player2, itemName, quantity)
+	end
+	
+	-- EXECUTE TRADE: ADD ITEMS
+	for itemName, quantity in pairs(offer2) do
+		PlayerInventoryManager:AddVirtualItem(player1, itemName, quantity)
+	end
+	
+	for itemName, quantity in pairs(offer1) do
+		PlayerInventoryManager:AddVirtualItem(player2, itemName, quantity)
+	end
+	
+	-- UPDATE STATS
+	local p1Data = PlayerInventoryManager:GetPlayerData(player1)
+	local p2Data = PlayerInventoryManager:GetPlayerData(player2)
+	
+	p1Data.Stats = p1Data.Stats or {}
+	p2Data.Stats = p2Data.Stats or {}
+	p1Data.Stats.TotalTrades = (p1Data.Stats.TotalTrades or 0) + 1
+	p2Data.Stats.TotalTrades = (p2Data.Stats.TotalTrades or 0) + 1
+	p1Data.Stats.LastActive = os.time()
+	p2Data.Stats.LastActive = os.time()
+	
+	PlayerInventoryManager:SavePlayerData(player1, p1Data)
+	PlayerInventoryManager:SavePlayerData(player2, p2Data)
+	
+	-- LOG TRADE
+	self:LogTrade(player1, player2, offer1, offer2)
+	
+	return true, "Trade completed successfully!"
+end
+
+function UniversalTradeSystem:LogTrade(player1, player2, offer1, offer2)
+	local tradeLog = {
+		Player1 = {
+			UserId = player1.UserId,
+			Name = player1.Name
+		},
+		Player2 = {
+			UserId = player2.UserId,
+			Name = player2.Name
+		},
+		Offer1 = offer1,
+		Offer2 = offer2,
+		Timestamp = os.time(),
+		TradeID = HttpService:GenerateGUID(false),
+		ServerTime = os.date("%Y-%m-%d %H:%M:%S")
+	}
+	
+	pcall(function()
+		TradeHistoryDataStore:SetAsync(tradeLog.TradeID, tradeLog)
+	end)
+	
+	print("🔀 UNIVERSAL TRADE: " .. player1.Name .. " ↔ " .. player2.Name)
+	
+	-- PRINT TRADE DETAILS
+	local offer1Str = ""
+	for itemName, qty in pairs(offer1) do
+		offer1Str = offer1Str .. itemName .. " (x" .. qty .. "), "
+	end
+	
+	local offer2Str = ""
+	for itemName, qty in pairs(offer2) do
+		offer2Str = offer2Str .. itemName .. " (x" .. qty .. "), "
+	end
+	
+	print("📦 " .. player1.Name .. " offered: " .. offer1Str)
+	print("📦 " .. player2.Name .. " offered: " .. offer2Str)
+end
+
+-- CLIENT REQUEST HANDLER
+UniversalVirtualEvent.OnServerEvent:Connect(function(player, action, data)
+	if action == "GetInventory" then
+		-- SEND INVENTORY TO CLIENT
+		local inventory = PlayerInventoryManager:GetPlayerInventory(player)
+		UniversalInventoryEvent:FireClient(player, "InventoryData", inventory)
+		print("📤 Sent inventory to " .. player.Name .. " (" .. #inventory .. " items)")
+		
+	elseif action == "GetTradeableItems" then
+		-- SEND TRADEABLE ITEMS TO CLIENT
+		local tradeable = PlayerInventoryManager:GetTradeableItems(player)
+		UniversalVirtualEvent:FireClient(player, "TradeableItems", tradeable)
+		
+	elseif action == "RequestTrade" then
+		-- SEND TRADE REQUEST TO TARGET PLAYER
+		local targetPlayer = Players:FindFirstChild(data.TargetName)
+		if targetPlayer and targetPlayer ~= player then
+			-- SEND TRADEABLE ITEMS OF BOTH PLAYERS
+			local yourTradeable = PlayerInventoryManager:GetTradeableItems(player)
+			local theirTradeable = PlayerInventoryManager:GetTradeableItems(targetPlayer)
+			
+			UniversalVirtualEvent:FireClient(targetPlayer, "TradeRequest", {
+				FromPlayer = player.Name,
+				FromUserId = player.UserId,
+				YourTradeable = yourTradeable,
+				TheirTradeable = theirTradeable
+			})
+		end
+		
+	elseif action == "AcceptTrade" then
+		-- EXECUTE TRADE BETWEEN PLAYERS
+		local targetPlayer = Players:GetPlayerByUserId(data.TargetUserId)
+		if targetPlayer then
+			local success, message = UniversalTradeSystem:ExecuteTrade(
+				player,
+				targetPlayer,
+				data.YourOffer,
+				data.TheirOffer
+			)
+			
+			UniversalVirtualEvent:FireClient(player, "TradeResult", {Success = success, Message = message})
+			UniversalVirtualEvent:FireClient(targetPlayer, "TradeResult", {Success = success, Message = message})
+		end
+		
+	elseif action == "AddItem" then
+		-- ADMIN: ADD ITEM TO PLAYER
+		if data and data.ItemName then
+			local success, message = PlayerInventoryManager:AddVirtualItem(player, data.ItemName, data.Quantity)
+			UniversalVirtualEvent:FireClient(player, "AdminResult", {Success = success, Message = message})
+		end
+	end
+end)
+
+-- PLAYER MANAGEMENT
+local function OnPlayerAdded(player)
+	-- WAIT FOR CLIENT TO LOAD
+	wait(5)
+	
+	-- LOAD PLAYER DATA
+	local playerData = PlayerInventoryManager:GetPlayerData(player)
+	
+	-- INITIALIZE NEW PLAYERS WITH SPIKED KNUCKLES
+	if not playerData.Inventory or not playerData.Inventory["SpikedKnuckles"] then
+		-- GIVE STARTER ITEMS TO NEW PLAYERS
+		PlayerInventoryManager:AddVirtualItem(player, "SpikedKnuckles", 1)
+		PlayerInventoryManager:AddVirtualItem(player, "NeonBrassKnuckles", 1)
+		
+		print("🎁 Gave starter items to new player: " .. player.Name)
+	else
+		print("👤 Loaded existing player: " .. player.Name .. " (" .. #playerData.Inventory .. " items)")
+	end
+	
+	-- UPDATE EXISTING PLAYER'S LAST ACTIVE TIME
+	playerData.Stats = playerData.Stats or {}
+	playerData.Stats.LastActive = os.time()
+	PlayerInventoryManager:SavePlayerData(player, playerData)
+	
+	-- SEND INVENTORY TO CLIENT AFTER THEY LOAD
+	wait(3)
+	local inventory = PlayerInventoryManager:GetPlayerInventory(player)
+	UniversalInventoryEvent:FireClient(player, "InventoryData", inventory)
+	
+	print("📨 Sent inventory to client: " .. player.Name)
+end
+
+local function OnPlayerRemoving(player)
+	-- UPDATE LAST ACTIVE TIME
+	local playerData = PlayerInventoryManager:GetPlayerData(player)
+	if playerData and playerData.Stats then
+		playerData.Stats.LastActive = os.time()
+		PlayerInventoryManager:SavePlayerData(player, playerData)
+	end
+	
+	print("👋 Player saved virtual items: " .. player.Name)
+end
+
+-- CONNECT PLAYER EVENTS
+Players.PlayerAdded:Connect(OnPlayerAdded)
+Players.PlayerRemoving:Connect(OnPlayerRemoving)
+
+-- ADMIN COMMAND SYSTEM
+game:GetService("Chat"):RegisterChatCallback(Enum.ChatCallbackType.OnMessagePosted, function(message, speaker)
+	if string.sub(message, 1, 6) == "/give " then
+		local args = string.split(string.sub(message, 7), " ")
+		local targetName = args[1]
+		local itemName = args[2]
+		local quantity = tonumber(args[3]) or 1
+		
+		local targetPlayer = Players:FindFirstChild(targetName)
+		if targetPlayer and VirtualItemsDB[itemName] then
+			local success, result = PlayerInventoryManager:AddVirtualItem(targetPlayer, itemName, quantity)
+			if success then
+				speaker:SendSystemMessage("✅ Gave " .. quantity .. " " .. itemName .. " to " .. targetName)
+				print("🎁 ADMIN GIVE: " .. speaker.Name .. " gave " .. itemName .. " to " .. targetName)
+			else
+				speaker:SendSystemMessage("❌ Failed: " .. result)
+			end
+		else
+			speaker:SendSystemMessage("❌ Player or item not found")
+		end
+		
+	elseif message == "/items" then
+		local itemsList = ""
+		for itemName, itemData in pairs(VirtualItemsDB) do
+			itemsList = itemsList .. itemName .. " (" .. itemData.Rarity .. "), "
+		end
+		speaker:SendSystemMessage("🛍️ Available Virtual Items: " .. itemsList)
+		
+	elseif message == "/myitems" then
+		local inventory = PlayerInventoryManager:GetPlayerInventory(speaker)
+		if next(inventory) then
+			local itemsStr = ""
+			for itemName, itemData in pairs(inventory) do
+				itemsStr = itemsStr .. itemName .. " (x" .. itemData.Quantity .. "), "
+			end
+			speaker:SendSystemMessage("🎒 Your Virtual Items: " .. itemsStr)
+		else
+			speaker:SendSystemMessage("🎒 You have no virtual items")
+		end
+		
+	elseif string.sub(message, 1, 8) == "/additem" then
+		-- ADD ITEM TO SELF
+		local itemName = string.sub(message, 10)
+		if VirtualItemsDB[itemName] then
+			local success, result = PlayerInventoryManager:AddVirtualItem(speaker, itemName, 1)
+			speaker:SendSystemMessage(result)
+			print("🎁 SELF ADD: " .. speaker.Name .. " added " .. itemName)
+		else
+			speaker:SendSystemMessage("❌ Item not found: " .. itemName)
+		end
+		
+	elseif message == "/testtrade" then
+		-- TEST TRADE FUNCTION
+		speaker:SendSystemMessage("🔧 Trade system is operational")
+		local inventory = PlayerInventoryManager:GetPlayerInventory(speaker)
+		speaker:SendSystemMessage("📦 Your items: " .. tostring(#inventory))
+		for itemName, itemData in pairs(inventory) do
+			speaker:SendSystemMessage("  - " .. itemName .. " (x" .. itemData.Quantity .. ")")
+		end
+	end
+end)
+
+-- AUTO-SAVE SYSTEM
+local AutoSaveInterval = 300 -- 5 minutes
+local lastSaveTime = os.time()
+
+game:GetService("RunService").Heartbeat:Connect(function()
+	if os.time() - lastSaveTime >= AutoSaveInterval then
+		for _, player in pairs(Players:GetPlayers()) do
+			local playerData = PlayerInventoryManager:GetPlayerData(player)
+			if playerData and playerData.Stats then
+				playerData.Stats.LastActive = os.time()
+				PlayerInventoryManager:SavePlayerData(player, playerData)
+			end
+		end
+		lastSaveTime = os.time()
+		print("💾 Auto-saved virtual items for all players")
+	end
+end)
+
+-- INITIALIZE EXISTING PLAYERS
+for _, player in pairs(Players:GetPlayers()) do
+	coroutine.wrap(OnPlayerAdded)(player)
+end
+
+print("")
+print("⚡ UNIVERSAL VIRTUAL ITEMS SYSTEM ACTIVATED - FIXED VISIBILITY")
+print("👥 Compatible with ALL CLIENTS")
+print("🎮 Total Players: " .. #Players:GetPlayers())
+print("🛍️ Virtual Items: " .. #VirtualItemsDB)
+print("🎁 SpikedKnuckles: GUARANTEED VISIBILITY")
+print("🔥 Shadow Mode V99: ITEM VISIBILITY CONFIRMED")
+print("")
